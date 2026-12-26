@@ -12,7 +12,7 @@ python -m unittest -v
 
 **A structurally valid ledger is not necessarily complete.** Use the optional expected-ID file if you know the full task set.
 
-The example is synthetic. It has three attempts covering two tasks, one accepted and one uncertain. The command prints JSON. Exit code 0 means a structurally valid ledger, 1 means invalid receipt data, and 2 means the input could not be read.
+The example is synthetic. It has three attempts covering two tasks, one accepted and one uncertain. The command prints JSON. Exit code 0 means the requested checks pass, 1 means invalid receipt data or a verification mismatch, and 2 means invalid arguments or the input could not be read.
 
 ## Receipt format
 
@@ -35,9 +35,23 @@ python receipt_check.py examples/synthetic.jsonl --expected examples/expected.js
 
 The expected file is a JSON array of unique task IDs. The checker compares the exact set of observed task IDs, not just the total. Retries of one task count once. An omitted ID or an unexpected ID yields a coverage mismatch and exit 1; counts receive no acceptance credit. Only counts, not identifiers, appear in the coverage result. A match confirms that a receipt exists for every expected task and no extra tasks, **not** that all tasks were accepted or that an artifact was independently verified. Without `--expected`, structural-only behavior is unchanged.
 
+## Optional artifact-byte verification (agent supervisor)
+
+For a supervisor-managed agent wave, provide a trusted static artifact directory and a JSON object mapping **exactly** the latest accepted task IDs to explicit relative artifact filenames:
+
+```sh
+python receipt_check.py examples/artifact_receipts.jsonl --expected examples/artifact_expected.json --artifact-root examples/artifacts --artifact-manifest examples/artifact_manifest.json
+```
+
+This synthetic example verifies the byte digest of one file. Exit 0 with `artifact_verification.status = MATCH` means the listed accepted artifact bytes matched their receipt digests at check time. A mismatch, missing or extra manifest ID, unsafe path, duplicate file identity, unreadable or changed file, or size-limit violation fails closed: accepted credit is zero. Rejected and uncertain tasks require no artifact and must not be in this manifest. An accepted retry must match the **latest** digest, not its rejected first attempt.
+
+Use both flags together. Relative paths use forward slashes; absolute paths, traversal, symlinks/reparse points and non-regular files are refused. Bounds: at most 10,000 artifacts, 16 MiB per file and 256 MiB total; manifest at most 1 MB. The tool does not enumerate unrelated paths, write artifacts, or print their contents. Task IDs in diagnostic errors are expected to be non-secret. Use only an explicitly authorized static directory, not a shared directory that untrusted processes can modify concurrently; these checks are not an OS sandbox.
+
+[Agent Workplan](https://github.com/ashirpcorp-creator/agent-workplan) can generate exact expected task IDs for a proposed worker wave. The manager independently reviews actual outputs before marking accepted and chooses the artifact paths and hashes. Digest agreement proves byte agreement, not provenance, semantic correctness, authorization, or that a model actually produced an artifact.
+
 ## Limits
 
-This is a structural checker, not an evaluator, scheduler, security scanner, or proof of actual execution. It checks the digest's shape, not the referenced artifact bytes. The emitting system must independently verify artifacts and status before writing a receipt. It doesn't reconcile a late result for an uncertain attempt; keep such a result in a separately reviewed reconciliation record. It never starts a model, uses an API, or accesses credentials.
+This is a structural checker, not an evaluator, scheduler, security scanner, or proof of actual execution. By default it checks the digest's shape only; optional artifact verification checks bytes in an explicitly supplied directory, not semantic quality. The emitting system must independently verify task status and authorization before writing a receipt. It doesn't reconcile a late result for an uncertain attempt; keep such a result in a separately reviewed reconciliation record. It never starts a model, uses an API, or accesses credentials.
 
 ## Contributing
 
