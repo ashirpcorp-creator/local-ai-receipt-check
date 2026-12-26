@@ -117,11 +117,49 @@ def verify_artifacts(accepted, manifest, root):
     summary["status"]="MATCH"
     return summary,[]
 
-def audit(lines, *, expected=_UNSET, artifact_manifest=_UNSET, artifact_root=None):
+MAX_TELEMETRY_BYTES = 16_000_000
+MAX_METRIC = 10**12
+
+def measure(telemetry, attempts, accepted_count):
+    """Summarize only complete per-attempt metrics; never replace missing with zero."""
+    keys=set()
+    sums={"duration_ms":0,"tokens":0}
+    measured={k:0 for k in sums}
+    invalid={"status":"INVALID_TELEMETRY"}
+    if not isinstance(telemetry,list) or len(telemetry)>MAX_RECORDS:
+        return invalid,["Invalid telemetry"]
+    for row in telemetry:
+        if not isinstance(row,dict) or set(row)!={"task_id","attempt",*sums}:
+            return invalid,["Invalid telemetry record"]
+        task,attempt=row["task_id"],row["attempt"]
+        if not isinstance(task,str) or not TASK.fullmatch(task) or type(attempt) is not int:
+            return invalid,["Invalid telemetry attempt identifier"]
+        key=(task,attempt)
+        if key in keys or key not in attempts:
+            return invalid,["Duplicate or unrecognized telemetry attempt"]
+        keys.add(key)
+        for field in sums:
+            value=row[field]
+            if value is None:
+                continue
+            if type(value) is not int or not 0<=value<=MAX_METRIC:
+                return invalid,["Invalid telemetry metric"]
+            sums[field]+=value
+            measured[field]+=1
+    result={"status":"COMPLETE" if all(n==len(attempts) for n in measured.values()) else "PARTIAL"}
+    for field in sums:
+        complete=measured[field]==len(attempts)
+        result[field]={"measured":measured[field],"expected":len(attempts),
+                       "total":sums[field] if complete else None,
+                       "per_accepted":sums[field]/accepted_count if complete and accepted_count else None}
+    return result,[]
+
+def audit(lines, *, expected=_UNSET, artifact_manifest=_UNSET, artifact_root=None, telemetry=_UNSET):
     """Count latest status per task; an invalid ledger earns no acceptance credit."""
     last = {}
     errors = []
     attempts = 0
+    attempt_keys=set() if telemetry is not _UNSET else None
     for index, line in enumerate(lines, 1):
         if index > MAX_RECORDS:
             errors.append('Record limit exceeded')
@@ -151,6 +189,7 @@ def audit(lines, *, expected=_UNSET, artifact_manifest=_UNSET, artifact_root=Non
                 raise ValueError('Duplicate attempt or unsafe retry')
             last[task] = (attempt,status,digest)
             attempts += 1
+            if attempt_keys is not None: attempt_keys.add((task,attempt))
         except (ValueError, RecursionError):
             errors.append(f'Line {index}: invalid receipt')
     coverage = None
@@ -181,11 +220,19 @@ def audit(lines, *, expected=_UNSET, artifact_manifest=_UNSET, artifact_root=Non
             accepts = {k:v[2] for k,v in last.items() if v[1] == 'accepted'}
             artifact_result, artifact_errors = verify_artifacts(accepts, artifact_manifest, artifact_root)
             errors.extend(artifact_errors)
+    telemetry_result=None
+    if telemetry is not _UNSET:
+        if errors:
+            telemetry_result={'status':'INVALID_LEDGER'}
+        else:
+            telemetry_result,telemetry_errors=measure(telemetry,attempt_keys,sum(v[1]=='accepted' for v in last.values()))
+            errors.extend(telemetry_errors)
     counts = {s:0 for s in sorted(STATUSES)}
     if not errors:
         for _, status, _digest in last.values():
             counts[status] += 1
     result={**counts,'attempts':attempts,'errors':errors}
+    if telemetry_result is not None: result['telemetry']=telemetry_result
     if coverage is not None: result['coverage']=coverage
     if artifact_result is not None: result['artifact_verification']=artifact_result
     return result
@@ -197,6 +244,7 @@ def main(argv=None):
     parser.add_argument('--expected',help='Optional UTF-8 JSON array of expected task IDs')
     parser.add_argument('--artifact-root',help='Explicit trusted static artifact directory')
     parser.add_argument('--artifact-manifest',help='JSON object mapping latest accepted IDs to relative artifact files')
+    parser.add_argument('--telemetry',help='Optional JSON array of separately measured per-attempt metrics')
     args=parser.parse_args(argv)
     if bool(args.artifact_root) != bool(args.artifact_manifest):
         parser.error('--artifact-root and --artifact-manifest must be provided together')
@@ -208,6 +256,16 @@ def main(argv=None):
             manifest=json.loads(raw.decode('utf-8'),object_pairs_hook=_unique) if len(raw)<=MAX_MANIFEST_BYTES else None
         except (OSError,UnicodeError,ValueError,RecursionError):
             print('Cannot read valid artifact manifest',file=sys.stderr);return 2
+    telemetry = _UNSET
+    if args.telemetry is not None:
+        try:
+            with open(args.telemetry,'rb') as f:
+                body=f.read(MAX_TELEMETRY_BYTES+1)
+            telemetry=json.loads(body.decode('utf-8'),object_pairs_hook=_unique) if len(body)<=MAX_TELEMETRY_BYTES else None
+        except (OSError,UnicodeError):
+            print('Cannot read UTF-8 telemetry',file=sys.stderr);return 2
+        except (ValueError,RecursionError):
+            telemetry=None
     expected = _UNSET
     if args.expected is not None:
         try:
@@ -229,7 +287,7 @@ def main(argv=None):
                     yield line
                     if len(line)>MAX_LINE:
                         break
-            result=audit(bounded_lines(),expected=expected,artifact_manifest=manifest,artifact_root=args.artifact_root)
+            result=audit(bounded_lines(),expected=expected,artifact_manifest=manifest,artifact_root=args.artifact_root,telemetry=telemetry)
     except (OSError, UnicodeError):
         print('Cannot read UTF-8 ledger',file=sys.stderr)
         return 2

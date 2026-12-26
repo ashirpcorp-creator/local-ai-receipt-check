@@ -49,6 +49,18 @@ Use both flags together. Relative paths use forward slashes; absolute paths, tra
 
 [Agent Workplan](https://github.com/ashirpcorp-creator/agent-workplan) can generate exact expected task IDs for a proposed worker wave. The manager independently reviews actual outputs before marking accepted and chooses the artifact paths and hashes. Digest agreement proves byte agreement, not provenance, semantic correctness, authorization, or that a model actually produced an artifact.
 
+## Optional efficiency telemetry
+
+Provide a UTF-8 JSON array of measurements keyed to the exact task ID and attempt number:
+
+```sh
+python receipt_check.py examples/synthetic.jsonl --expected examples/expected.json --telemetry examples/synthetic-telemetry.json
+```
+
+Each row has exactly `task_id`, `attempt`, `duration_ms` and `tokens`. Nonnegative integer measurements up to 10^12 are accepted, or null for unknown. Totals and per-accepted averages cover **all** observed receipt attempts (including rejected/uncertain efforts) only if every required attempt has that measurement; otherwise that metric is null and its coverage counts are explicit. With zero accepted tasks the average is null, even if totals are complete. Duplicate or orphan rows and malformed numbers fail closed. A missing measurement is not a failed receipt.
+
+Measurements must be independently recorded and non-overlapping; when a single model call generates several task receipts, do not duplicate the full call cost across them. If individual attribution is unavailable, use null and separate call-ledger metrics instead. A summed duration is work time, not elapsed wall time, and tokens are caller-defined (use the same measurement definition). These are not actual spend, proof of execution, or a performance benchmark; held admissions without receipts are out of scope.
+
 ## Limits
 
 This is a structural checker, not an evaluator, scheduler, security scanner, or proof of actual execution. By default it checks the digest's shape only; optional artifact verification checks bytes in an explicitly supplied directory, not semantic quality. The emitting system must independently verify task status and authorization before writing a receipt. It doesn't reconcile a late result for an uncertain attempt; keep such a result in a separately reviewed reconciliation record. It never starts a model, uses an API, or accesses credentials.
