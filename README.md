@@ -10,6 +10,8 @@ python receipt_check.py examples/synthetic.jsonl
 python -m unittest -v
 ```
 
+**A structurally valid ledger is not necessarily complete.** Use the optional expected-ID file if you know the full task set.
+
 The example is synthetic. It has three attempts covering two tasks, one accepted and one uncertain. The command prints JSON. Exit code 0 means a structurally valid ledger, 1 means invalid receipt data, and 2 means the input could not be read.
 
 ## Receipt format
@@ -24,6 +26,14 @@ Each nonempty JSONL line has exactly four fields:
 | `sha256` | 64-character hex digest supplied by the reviewing workflow |
 
 A rejected first attempt can be retried once. An accepted or uncertain attempt cannot be followed by another attempt without reconciliation. A valid ledger counts each task once at its latest status; malformed ledgers earn **zero** acceptance credit. The command handles bounded lines and records, rejects duplicate keys, and does not print receipt content or mutate the ledger.
+
+## Optional expected-task coverage
+
+```sh
+python receipt_check.py examples/synthetic.jsonl --expected examples/expected.json
+```
+
+The expected file is a JSON array of unique task IDs. The checker compares the exact set of observed task IDs, not just the total. Retries of one task count once. An omitted ID or an unexpected ID yields a coverage mismatch and exit 1; counts receive no acceptance credit. Only counts, not identifiers, appear in the coverage result. A match confirms that a receipt exists for every expected task and no extra tasks, **not** that all tasks were accepted or that an artifact was independently verified. Without `--expected`, structural-only behavior is unchanged.
 
 ## Limits
 

@@ -6,6 +6,8 @@ import sys
 
 MAX_LINE = 16_384
 MAX_RECORDS = 100_000
+MAX_EXPECTED_BYTES = 16_000_000
+_UNSET = object()
 TASK = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z')
 SHA256 = re.compile(r'[a-fA-F0-9]{64}\Z')
 FIELDS = {'task_id', 'attempt', 'status', 'sha256'}
@@ -21,7 +23,7 @@ def _unique(pairs):
     return result
 
 
-def audit(lines):
+def audit(lines, *, expected=_UNSET):
     """Count latest status per task; an invalid ledger earns no acceptance credit."""
     last = {}
     errors = []
@@ -57,17 +59,50 @@ def audit(lines):
             attempts += 1
         except (ValueError, RecursionError):
             errors.append(f'Line {index}: invalid receipt')
+    coverage = None
+    if expected is not _UNSET:
+        if errors:
+            coverage = {'status':'INVALID_LEDGER'}
+        elif (not isinstance(expected, (list, tuple, set, frozenset)) or
+              len(expected) > MAX_RECORDS or
+              not all(isinstance(x, str) and TASK.fullmatch(x) for x in expected) or
+              len(set(expected)) != len(expected)):
+            errors.append('Invalid expected task IDs')
+            coverage = {'status':'INVALID_EXPECTATIONS'}
+        else:
+            expected_ids = set(expected)
+            observed_ids = set(last)
+            missing = len(expected_ids - observed_ids)
+            unexpected = len(observed_ids - expected_ids)
+            coverage = {'status':'MISMATCH' if missing or unexpected else 'MATCH',
+                        'expected':len(expected_ids),'observed':len(observed_ids),
+                        'missing':missing,'unexpected':unexpected}
+            if missing or unexpected:
+                errors.append('Expected task ID coverage mismatch')
     counts = {s:0 for s in sorted(STATUSES)}
     if not errors:
         for _, status in last.values():
             counts[status] += 1
-    return {**counts,'attempts':attempts,'errors':errors}
+    result={**counts,'attempts':attempts,'errors':errors}
+    if coverage is not None: result['coverage']=coverage
+    return result
 
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('ledger',help='UTF-8 JSON Lines file')
+    parser.add_argument('--expected',help='Optional UTF-8 JSON array of expected task IDs')
     args=parser.parse_args(argv)
+    expected = _UNSET
+    if args.expected is not None:
+        try:
+            with open(args.expected,'rb') as f:
+                data=f.read(MAX_EXPECTED_BYTES+1)
+            expected=json.loads(data.decode('utf-8')) if len(data)<=MAX_EXPECTED_BYTES else None
+        except (OSError,UnicodeError):
+            print('Cannot read expected IDs file',file=sys.stderr);return 2
+        except (ValueError,RecursionError):
+            expected=None
     try:
         with open(args.ledger,'r',encoding='utf-8') as stream:
             # readline limits avoid loading a huge malformed record into memory.
@@ -79,7 +114,7 @@ def main(argv=None):
                     yield line
                     if len(line)>MAX_LINE:
                         break
-            result=audit(bounded_lines())
+            result=audit(bounded_lines(),expected=expected)
     except (OSError, UnicodeError):
         print('Cannot read UTF-8 ledger',file=sys.stderr)
         return 2
