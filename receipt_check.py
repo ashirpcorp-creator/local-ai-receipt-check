@@ -154,12 +154,73 @@ def measure(telemetry, attempts, accepted_count):
                        "per_accepted":sums[field]/accepted_count if complete and accepted_count else None}
     return result,[]
 
-def audit(lines, *, expected=_UNSET, artifact_manifest=_UNSET, artifact_root=None, telemetry=_UNSET):
+CALL_METRICS=("duration_ms","prompt_tokens","generation_tokens","prompt_eval_ms","generation_ms")
+CALL_MODES=("live","replay","unknown")
+
+def measure_calls(sidecar, attempts):
+    """Count each declared live invocation once; do not infer missing work."""
+    invalid={"status":"INVALID_CALL_TELEMETRY"}
+    def fail():
+        return invalid,["Invalid call telemetry inventory or mapping"]
+    if not isinstance(sidecar,dict) or set(sidecar)!={"expected_call_ids","calls"}:
+        return fail()
+    expected,rows=sidecar["expected_call_ids"],sidecar["calls"]
+    if (not isinstance(expected,list) or len(expected)>MAX_RECORDS
+        or not all(isinstance(x,str) and TASK.fullmatch(x) for x in expected)
+        or len(set(expected))!=len(expected)
+        or not isinstance(rows,list) or len(rows)>MAX_RECORDS):
+        return fail()
+    expected_ids=set(expected)
+    seen=set(); mapped=set()
+    modes={mode:0 for mode in CALL_MODES}; sums=dict.fromkeys(CALL_METRICS,0)
+    measured=dict.fromkeys(CALL_METRICS,0)
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={"call_id","mode","attempts",*CALL_METRICS}:
+            return fail()
+        id_,mode,refs=row["call_id"],row["mode"],row["attempts"]
+        if (not isinstance(id_,str) or not TASK.fullmatch(id_) or id_ in seen
+            or id_ not in expected_ids or not isinstance(mode,str) or mode not in CALL_MODES
+            or not isinstance(refs,list) or len(refs)>MAX_RECORDS or (mode!="live" and refs)):
+            return fail()
+        seen.add(id_); modes[mode]+=1
+        for ref in refs:
+            if not isinstance(ref,dict) or set(ref)!={"task_id","attempt"}:
+                return fail()
+            task,attempt=ref["task_id"],ref["attempt"]
+            if not isinstance(task,str) or not TASK.fullmatch(task) or type(attempt) is not int:
+                return fail()
+            key=(task,attempt)
+            if key in mapped or key not in attempts:
+                return fail()
+            mapped.add(key)
+        for field in CALL_METRICS:
+            val=row[field]
+            if val is None:
+                continue
+            if type(val) is not int or not 0<=val<=MAX_METRIC:
+                return fail()
+            if mode=="live":
+                sums[field]+=val
+                measured[field]+=1
+    if seen!=expected_ids:
+        return fail()
+    live=modes["live"]; unmapped=len(attempts)-len(mapped)
+    result={"status":"COMPLETE" if not (unmapped or modes["unknown"] or any(n!=live for n in measured.values())) else "PARTIAL",
+            "live_calls":live,"replay_calls":modes["replay"],"unknown_calls":modes["unknown"],
+            "mapped_attempts":len(mapped),"unmapped_attempts":unmapped}
+    for field in CALL_METRICS:
+        result[field]={"measured":measured[field],"expected":live,
+                       "total":sums[field] if measured[field]==live else None}
+    return result,[]
+
+def audit(lines, *, expected=_UNSET, artifact_manifest=_UNSET, artifact_root=None, telemetry=_UNSET, call_telemetry=_UNSET):
     """Count latest status per task; an invalid ledger earns no acceptance credit."""
     last = {}
     errors = []
     attempts = 0
-    attempt_keys=set() if telemetry is not _UNSET else None
+    attempt_keys=set() if telemetry is not _UNSET or call_telemetry is not _UNSET else None
+    if telemetry is not _UNSET and call_telemetry is not _UNSET:
+        errors.append("Telemetry modes are mutually exclusive")
     for index, line in enumerate(lines, 1):
         if index > MAX_RECORDS:
             errors.append('Record limit exceeded')
@@ -227,12 +288,20 @@ def audit(lines, *, expected=_UNSET, artifact_manifest=_UNSET, artifact_root=Non
         else:
             telemetry_result,telemetry_errors=measure(telemetry,attempt_keys,sum(v[1]=='accepted' for v in last.values()))
             errors.extend(telemetry_errors)
+    call_result=None
+    if call_telemetry is not _UNSET:
+        if errors:
+            call_result={"status":"INVALID_LEDGER"}
+        else:
+            call_result,call_errors=measure_calls(call_telemetry,attempt_keys)
+            errors.extend(call_errors)
     counts = {s:0 for s in sorted(STATUSES)}
     if not errors:
         for _, status, _digest in last.values():
             counts[status] += 1
     result={**counts,'attempts':attempts,'errors':errors}
     if telemetry_result is not None: result['telemetry']=telemetry_result
+    if call_result is not None: result['call_telemetry']=call_result
     if coverage is not None: result['coverage']=coverage
     if artifact_result is not None: result['artifact_verification']=artifact_result
     return result
@@ -245,7 +314,10 @@ def main(argv=None):
     parser.add_argument('--artifact-root',help='Explicit trusted static artifact directory')
     parser.add_argument('--artifact-manifest',help='JSON object mapping latest accepted IDs to relative artifact files')
     parser.add_argument('--telemetry',help='Optional JSON array of separately measured per-attempt metrics')
+    parser.add_argument('--call-telemetry',help='Optional JSON inventory of model calls and attempt references')
     args=parser.parse_args(argv)
+    if args.telemetry is not None and args.call_telemetry is not None:
+        parser.error('--telemetry and --call-telemetry are mutually exclusive')
     if bool(args.artifact_root) != bool(args.artifact_manifest):
         parser.error('--artifact-root and --artifact-manifest must be provided together')
     manifest = _UNSET
@@ -266,6 +338,16 @@ def main(argv=None):
             print('Cannot read UTF-8 telemetry',file=sys.stderr);return 2
         except (ValueError,RecursionError):
             telemetry=None
+    call_telemetry = _UNSET
+    if args.call_telemetry is not None:
+        try:
+            with open(args.call_telemetry,'rb') as f:
+                body=f.read(MAX_TELEMETRY_BYTES+1)
+            call_telemetry=json.loads(body.decode('utf-8'),object_pairs_hook=_unique) if len(body)<=MAX_TELEMETRY_BYTES else None
+        except (OSError,UnicodeError):
+            print('Cannot read UTF-8 call telemetry',file=sys.stderr);return 2
+        except (ValueError,RecursionError):
+            call_telemetry=None
     expected = _UNSET
     if args.expected is not None:
         try:
@@ -287,7 +369,7 @@ def main(argv=None):
                     yield line
                     if len(line)>MAX_LINE:
                         break
-            result=audit(bounded_lines(),expected=expected,artifact_manifest=manifest,artifact_root=args.artifact_root,telemetry=telemetry)
+            result=audit(bounded_lines(),expected=expected,artifact_manifest=manifest,artifact_root=args.artifact_root,telemetry=telemetry,call_telemetry=call_telemetry)
     except (OSError, UnicodeError):
         print('Cannot read UTF-8 ledger',file=sys.stderr)
         return 2

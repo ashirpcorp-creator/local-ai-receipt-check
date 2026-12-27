@@ -61,6 +61,54 @@ Each row has exactly `task_id`, `attempt`, `duration_ms` and `tokens`. Nonnegati
 
 Measurements must be independently recorded and non-overlapping; when a single model call generates several task receipts, do not duplicate the full call cost across them. If individual attribution is unavailable, use null and separate call-ledger metrics instead. A summed duration is work time, not elapsed wall time, and tokens are caller-defined (use the same measurement definition). These are not actual spend, proof of execution, or a performance benchmark; held admissions without receipts are out of scope.
 
+## Optional call-level telemetry (one invocation, several decisions)
+
+Do not add the same whole-call token and timing costs to each receipt. Use
+a distinct, independently prepared call inventory when the source runtime
+returns multiple decisions per invocation:
+
+```sh
+python receipt_check.py examples/call-receipts.jsonl --call-telemetry examples/call-telemetry.json
+```
+
+The sidecar is a JSON object with exactly `expected_call_ids` (an array of
+unique non-secret IDs supplied by the supervisor from its separate call
+inventory) and `calls` (the corresponding records). Each record contains:
+
+| Field | Meaning |
+|---|---|
+| `call_id` | Stable non-secret identifier for the invocation |
+| `mode` | `live`, `replay`, or `unknown` |
+| `attempts` | Array of objects with exact `task_id` and integer `attempt` |
+| `duration_ms` | Caller-recorded work duration |
+| `prompt_tokens`, `generation_tokens` | Separate caller-defined token counts |
+| `prompt_eval_ms`, `generation_ms` | Separate measured input and generation times |
+
+Metrics are integers between zero and 10^12, or null when unavailable.
+Call IDs must exactly cover the independent inventory. A live call may map
+to zero, one, or several observed receipt attempts; a reference must exist
+and occur at most once across calls. Non-live entries must not claim a new
+attempt. Leave multi-invocation attribution or manual corrections unmapped;
+this narrow checker does not apportion work across calls.
+
+The synthetic demo contains three declared live calls (one with two
+decisions, one retry, one without a receipt), plus one replay and one
+unknown. Totals include each **declared live** call exactly once and never
+include the replay or unknown entry. For each metric, report null unless
+every declared live call has a value. Unmapped attempts, unknown modes,
+or missing live measurements produce PARTIAL. COMPLETE refers only to
+the supplied inventory and measurements, not actual invocation truth.
+Duplicate IDs, missing/extra calls, invalid measurements, orphan or
+duplicate attempt references, or non-live attribution fail closed.
+
+Do not use this flag and `--telemetry` together. These represent different
+accounting views of potentially overlapping effort. Summed work durations
+are not parallel elapsed wall time; these figures are neither actual spend,
+native model quality, nor proof of execution or provenance. Independent
+source records and actual output review remain essential. This checker
+never starts a model, retries work, installs software, or awards additional
+task credit for a replay, empty call, or metric.
+
 ## Limits
 
 This is a structural checker, not an evaluator, scheduler, security scanner, or proof of actual execution. By default it checks the digest's shape only; optional artifact verification checks bytes in an explicitly supplied directory, not semantic quality. The emitting system must independently verify task status and authorization before writing a receipt. It doesn't reconcile a late result for an uncertain attempt; keep such a result in a separately reviewed reconciliation record. It never starts a model, uses an API, or accesses credentials.

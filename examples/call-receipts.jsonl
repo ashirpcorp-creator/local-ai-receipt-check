@@ -1,0 +1,3 @@
+{"task_id": "demo.a", "attempt": 1, "status": "rejected", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"task_id": "demo.a", "attempt": 2, "status": "accepted", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+{"task_id": "demo.b", "attempt": 1, "status": "accepted", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}

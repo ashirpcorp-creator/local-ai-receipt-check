@@ -1,0 +1,75 @@
+{
+  "expected_call_ids": [
+    "demo.call1",
+    "demo.call2",
+    "demo.call3",
+    "demo.replay",
+    "demo.unknown"
+  ],
+  "calls": [
+    {
+      "call_id": "demo.call1",
+      "mode": "live",
+      "attempts": [
+        {
+          "task_id": "demo.a",
+          "attempt": 1
+        },
+        {
+          "task_id": "demo.b",
+          "attempt": 1
+        }
+      ],
+      "duration_ms": 10,
+      "prompt_tokens": 10,
+      "generation_tokens": 10,
+      "prompt_eval_ms": 10,
+      "generation_ms": 10
+    },
+    {
+      "call_id": "demo.call2",
+      "mode": "live",
+      "attempts": [
+        {
+          "task_id": "demo.a",
+          "attempt": 2
+        }
+      ],
+      "duration_ms": 20,
+      "prompt_tokens": 20,
+      "generation_tokens": 20,
+      "prompt_eval_ms": 20,
+      "generation_ms": 20
+    },
+    {
+      "call_id": "demo.call3",
+      "mode": "live",
+      "attempts": [],
+      "duration_ms": 5,
+      "prompt_tokens": 5,
+      "generation_tokens": 5,
+      "prompt_eval_ms": 5,
+      "generation_ms": 5
+    },
+    {
+      "call_id": "demo.replay",
+      "mode": "replay",
+      "attempts": [],
+      "duration_ms": 30,
+      "prompt_tokens": 30,
+      "generation_tokens": 30,
+      "prompt_eval_ms": 30,
+      "generation_ms": 30
+    },
+    {
+      "call_id": "demo.unknown",
+      "mode": "unknown",
+      "attempts": [],
+      "duration_ms": null,
+      "prompt_tokens": null,
+      "generation_tokens": null,
+      "prompt_eval_ms": null,
+      "generation_ms": null
+    }
+  ]
+}
